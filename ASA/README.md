@@ -87,7 +87,7 @@ copy too). If automatic plugin reloading is enabled in AsaApi's own `config.json
 
 The `ActorClasses` lists are starting points, not a verified list for every map and mod. On a test server:
 
-1. Run `RestrictiveBuilding.Report`. Each zone type shows how many spots it found and the classes they came
+1. Run `RestrictiveBuilding.Report verbose`. Each zone type shows how many spots it found and the classes they came
    from, for example `TributeTerminals: 3 spot(s), 30 foundations - TributeTerminal_Island_C x3`.
 2. A type that should have spots but shows 0: walk up to one of those objects and run
    `RestrictiveBuilding.Nearby 5`. It lists the world actors within 5 foundations with their class chains
@@ -168,7 +168,8 @@ All are admin console commands (`cheat RestrictiveBuilding.Report`); the ones ma
 |---|---|---|
 | `RestrictiveBuilding.Reload` | yes | Re-reads `config.json` and starts a rescan. A broken file keeps the old settings and reports the error. |
 | `RestrictiveBuilding.Rescan` | yes | Starts a full rescan; when it finishes, its spots replace all earlier ones. |
-| `RestrictiveBuilding.Report` | yes | Spots per zone type and the classes that created them. |
+| `RestrictiveBuilding.Report` | yes | Scan health and the number of spots per zone type. |
+| `RestrictiveBuilding.Report verbose` | yes | Adds the classes that created the spots. |
 | `RestrictiveBuilding.Nearby [foundations]` | no | World actors around you (default 10 foundations) with their class chains, to find `ActorClasses` names. |
 | `RestrictiveBuilding.DestroyStuff [confirm]` | yes | Lists player structures already inside a zone (and not whitelisted there). With `confirm`, destroys them. Structures on platform saddles are skipped. |
 
