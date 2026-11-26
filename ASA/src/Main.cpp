@@ -748,8 +748,10 @@ namespace
 		}
 	}
 
-	std::string ReportText()
+	std::string ReportText(FString* command)
 	{
+		const auto args = CommandArgs(command);
+		const bool verbose = !args.empty() && ToLower(args[0]) == "verbose";
 		std::ostringstream out;
 		out << "RestrictiveBuilding (" << (g_settings.enabled ? "enabled" : "DISABLED") << "): "
 			<< g_stats.scans << " scan(s), last " << g_stats.actors_seen << " actors in "
@@ -764,11 +766,14 @@ namespace
 			out << ZoneTypeKey(type) << ": " << g_zones.Count(type) << " spot(s), "
 				<< (ts.enabled ? FormatFoundations(ts.range_foundations * kFoundationUnits) + " foundations" : std::string("off"));
 
-			// The classes that created the spots, most first.
-			std::vector<std::pair<std::string, int>> classes(g_stats.classes[i].begin(), g_stats.classes[i].end());
-			std::sort(classes.begin(), classes.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-			for (size_t c = 0; c < classes.size(); ++c)
-				out << (c == 0 ? " - " : ", ") << classes[c].first << " x" << classes[c].second;
+			if (verbose)
+			{
+				// The classes that created the spots, most first.
+				std::vector<std::pair<std::string, int>> classes(g_stats.classes[i].begin(), g_stats.classes[i].end());
+				std::sort(classes.begin(), classes.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+				for (size_t c = 0; c < classes.size(); ++c)
+					out << (c == 0 ? " - " : ", ") << classes[c].first << " x" << classes[c].second;
+			}
 
 			if (type == ZoneType::SupplyDrops)
 			{
@@ -789,6 +794,8 @@ namespace
 				return true;
 			});
 		out << "Custom locations enabled: " << custom;
+		if (!verbose)
+			out << "\nFor details by class, run " << kCmdReport << " verbose.";
 		return out.str();
 	}
 
@@ -964,11 +971,11 @@ namespace
 			SendAdmin(admin, RescanCommandText());
 	}
 
-	void ConsoleReport(APlayerController* controller, FString*, bool)
+	void ConsoleReport(APlayerController* controller, FString* command, bool)
 	{
 		if (AShooterPlayerController* admin = AdminFrom(controller))
 		{
-			const std::string text = ReportText();
+			const std::string text = ReportText(command);
 			Log::GetLog()->info("Report:\n{}", text);
 			SendAdmin(admin, text);
 		}
@@ -997,7 +1004,7 @@ namespace
 
 	void RconReload(RCONClientConnection* connection, RCONPacket* packet, UWorld*) { RconReply(connection, packet, ReloadCommandText()); }
 	void RconRescan(RCONClientConnection* connection, RCONPacket* packet, UWorld*) { RconReply(connection, packet, RescanCommandText()); }
-	void RconReport(RCONClientConnection* connection, RCONPacket* packet, UWorld*) { RconReply(connection, packet, ReportText()); }
+	void RconReport(RCONClientConnection* connection, RCONPacket* packet, UWorld*) { RconReply(connection, packet, ReportText(&packet->Body)); }
 
 	void RconDestroy(RCONClientConnection* connection, RCONPacket* packet, UWorld*)
 	{
