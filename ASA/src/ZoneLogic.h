@@ -61,11 +61,6 @@ namespace RestrictiveBuilding
 		return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
 	}
 
-	inline bool StartsWith(std::string_view text, std::string_view prefix)
-	{
-		return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
-	}
-
 	/**
 	 * \brief Wildcard match. '*' matches any run of characters (including none), '?' matches exactly one.
 	 * Both arguments are expected to be lower-cased already.
@@ -775,6 +770,20 @@ namespace RestrictiveBuilding
 	 */
 	class ZoneRegistry
 	{
+		struct ZoneView
+		{
+			ZoneType type;
+			const CustomLocation* custom_location;
+			const Vec3& center;
+			double radius;
+			std::string_view source;
+
+			ZoneHit MakeHit(double distance) const
+			{
+				return { custom_location != nullptr, type, custom_location, center, radius, distance, std::string(source) };
+			}
+		};
+
 	public:
 		void Clear()
 		{
@@ -823,39 +832,11 @@ namespace RestrictiveBuilding
 		template <typename Visitor>
 		void ForEachZone(const Settings& settings, Visitor&& visit) const
 		{
-			for (size_t i = 0; i < kZoneTypeCount; ++i)
+			VisitZoneViews(settings, [&](const ZoneView& zone) -> decltype(auto)
 			{
-				const ZoneTypeSettings& ts = settings.types[i];
-				if (!ts.enabled || ts.range_foundations <= 0.0)
-					continue;
-
-				const double radius = ts.range_foundations * kFoundationUnits;
-				for (const FoundPoint& point : points_[i])
-				{
-					ZoneHit hit;
-					hit.type = ZoneTypeAt(i);
-					hit.center = point.location;
-					hit.radius = radius;
-					hit.source = point.source;
-					if (!visit(hit))
-						return;
-				}
-			}
-
-			for (const CustomLocation& location : settings.custom_locations)
-			{
-				if (!location.enabled || location.range_foundations <= 0.0)
-					continue;
-
-				ZoneHit hit;
-				hit.custom = true;
-				hit.location = &location;
-				hit.center = location.location;
-				hit.radius = location.range_foundations * kFoundationUnits;
-				hit.source = location.name.empty() ? std::string("custom location") : location.name;
-				if (!visit(hit))
-					return;
-			}
+				ZoneHit hit = zone.MakeHit(0.0);
+				return visit(hit);
+			});
 		}
 
 		/**
@@ -864,7 +845,7 @@ namespace RestrictiveBuilding
 		static bool IsWhitelisted(const Settings& settings, const ZoneHit& hit, const ClassInfo& structure, const ClassInfo& item)
 		{
 			const std::vector<Pattern>& whitelist = hit.custom ? hit.location->whitelist : settings.Type(hit.type).whitelist;
-			return AnyMatch(whitelist, structure) || AnyMatch(whitelist, item);
+			return MatchesWhitelist(whitelist, structure, item);
 		}
 
 		/**
@@ -875,25 +856,41 @@ namespace RestrictiveBuilding
 		std::optional<ZoneHit> FindBlockingZone(const Settings& settings, const Vec3& point,
 			const ClassInfo& structure, const ClassInfo& item) const
 		{
-			std::optional<ZoneHit> best;
+			std::optional<ZoneView> best;
+			double best_distance = 0.0;
+			// All built-in spots of one type share the same whitelist.
+			std::array<std::optional<bool>, kZoneTypeCount> type_whitelist{};
 
-			ForEachZone(settings, [&](ZoneHit& hit)
+			VisitZoneViews(settings, [&](const ZoneView& zone)
 				{
-					const double distance = Distance(point, hit.center);
-					if (distance > hit.radius)
+					const double distance = Distance(point, zone.center);
+					if (distance > zone.radius)
 						return true;
-					if (best && distance >= best->distance)
-						return true;
-
-					if (IsWhitelisted(settings, hit, structure, item))
+					if (best && distance >= best_distance)
 						return true;
 
-					hit.distance = distance;
-					best = hit;
+					if (zone.custom_location != nullptr)
+					{
+						if (MatchesWhitelist(zone.custom_location->whitelist, structure, item))
+							return true;
+					}
+					else
+					{
+						auto& allowed = type_whitelist[static_cast<size_t>(zone.type)];
+						if (!allowed.has_value())
+							allowed = MatchesWhitelist(settings.Type(zone.type).whitelist, structure, item);
+						if (*allowed)
+							return true;
+					}
+
+					best.emplace(zone);
+					best_distance = distance;
 					return true;
 				});
 
-			return best;
+			if (!best)
+				return std::nullopt;
+			return best->MakeHit(best_distance);
 		}
 
 		/**
@@ -901,23 +898,57 @@ namespace RestrictiveBuilding
 		 */
 		std::optional<ZoneHit> FindNearestZone(const Settings& settings, const Vec3& point) const
 		{
-			std::optional<ZoneHit> best;
-			ForEachZone(settings, [&](ZoneHit& hit)
+			std::optional<ZoneView> best;
+			double best_distance = 0.0;
+			VisitZoneViews(settings, [&](const ZoneView& zone)
 				{
 					// Measured to the edge, so a big zone whose edge is close counts as close.
-					const double distance = Distance(point, hit.center);
-					const double to_edge = distance - hit.radius;
-					if (!best || to_edge < best->distance - best->radius)
+					const double distance = Distance(point, zone.center);
+					const double to_edge = distance - zone.radius;
+					if (!best || to_edge < best_distance - best->radius)
 					{
-						hit.distance = distance;
-						best = hit;
+						best.emplace(zone);
+						best_distance = distance;
 					}
 					return true;
 				});
-			return best;
+			if (!best)
+				return std::nullopt;
+			return best->MakeHit(best_distance);
 		}
 
 	private:
+		static bool MatchesWhitelist(const std::vector<Pattern>& whitelist, const ClassInfo& structure, const ClassInfo& item)
+		{
+			return AnyMatch(whitelist, structure) || AnyMatch(whitelist, item);
+		}
+
+		template <typename Visitor>
+		void VisitZoneViews(const Settings& settings, Visitor&& visit) const
+		{
+			for (size_t i = 0; i < kZoneTypeCount; ++i)
+			{
+				const ZoneTypeSettings& zone_settings = settings.types[i];
+				if (!zone_settings.enabled || zone_settings.range_foundations <= 0.0)
+					continue;
+
+				const double radius = zone_settings.range_foundations * kFoundationUnits;
+				for (const FoundPoint& point : points_[i])
+					if (!visit(ZoneView{ ZoneTypeAt(i), nullptr, point.location, radius, point.source }))
+						return;
+			}
+
+			for (const CustomLocation& location : settings.custom_locations)
+			{
+				if (!location.enabled || location.range_foundations <= 0.0)
+					continue;
+
+				const std::string_view source = location.name.empty() ? std::string_view("custom location") : location.name;
+				if (!visit(ZoneView{ ZoneType::SpawnPoints, &location, location.location, location.range_foundations * kFoundationUnits, source }))
+					return;
+			}
+		}
+
 		std::array<std::vector<FoundPoint>, kZoneTypeCount> points_;
 		std::unordered_set<std::string> keys_;
 	};

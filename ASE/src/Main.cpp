@@ -460,7 +460,8 @@ namespace
 		g_scan.rebuild = rebuild || was_rebuild;
 		g_scan.started = Clock::now();
 		// Room for a map 25% larger than the last one seen (or 256k actors on the first scan).
-		g_scan.known.Reserve(g_stats.actors_seen > 0 ? g_stats.actors_seen + g_stats.actors_seen / 4 : 262144);
+		if (g_settings.read_supply_volumes)
+			g_scan.known.Reserve(g_stats.actors_seen > 0 ? g_stats.actors_seen + g_stats.actors_seen / 4 : 262144);
 	}
 
 	void FinishScan()
@@ -497,17 +498,19 @@ namespace
 		g_stats.last_scan_worst_tick_ms = g_scan.worst_tick_ms;
 		g_seconds_since_scan = 0;
 
-		std::string counts;
-		for (size_t i = 0; i < kZoneTypeCount; ++i)
-		{
-			counts += (i ? ", " : "");
-			counts += std::string(ZoneTypeKey(ZoneTypeAt(i))) + "=" + std::to_string(g_zones.Count(ZoneTypeAt(i)));
-		}
-
 		if (g_settings.log_scans)
+		{
+			std::string counts;
+			for (size_t i = 0; i < kZoneTypeCount; ++i)
+			{
+				counts += (i ? ", " : "");
+				counts += std::string(ZoneTypeKey(ZoneTypeAt(i))) + "=" + std::to_string(g_zones.Count(ZoneTypeAt(i)));
+			}
+
 			Log::GetLog()->info("Scan {}: {} actors in {:.0f} s ({:.0f} ms of work, worst tick {:.1f} ms). Spots: {}",
 				g_stats.scans, g_scan.seen, g_stats.last_scan_seconds, g_stats.last_scan_ms, g_stats.last_scan_worst_tick_ms,
 				counts);
+		}
 
 		if (g_stats.supply_unreadable)
 			Log::GetLog()->warn("Supply drop points could not be read from the {} supply crate volume(s); only SupplyDrops "
@@ -551,7 +554,8 @@ namespace
 					continue;
 
 				++g_scan.seen;
-				g_scan.known.Insert(actor);
+				if (g_settings.read_supply_volumes)
+					g_scan.known.Insert(actor);
 
 				const ClassEntry& entry = EntryFor(actor->ClassField());
 				if (entry.is_supply_volume)
@@ -706,14 +710,8 @@ namespace
 		const int result = APrimalStructure_IsAllowedToBuild_original(_this, PC, AtLocation, AtRotation, OutPlacementData,
 			bDontAdjustForMaxRange, PlayerViewRotation, bFinalPlacement);
 
+		// Historical note from the retired placement probe:
 		// Placement trace while testing (LogBlockedPlacements): every call, with the game's own result.
-		if (g_settings.log_blocked)
-		{
-			const auto nearest = g_zones.FindNearestZone(g_settings, ToVec(AtLocation));
-			Log::GetLog()->info("Trace IsAllowedToBuild: {} result={} final={} player={} at ({:.0f}, {:.0f}, {:.0f}) nearest zone {} fdn",
-				_this != nullptr ? OwnClassName(EntryFor(_this->ClassField()).info) : std::string("?"), result, bFinalPlacement,
-				PC != nullptr, AtLocation.X, AtLocation.Y, AtLocation.Z, nearest ? FormatFoundations(nearest->distance) : std::string("-"));
-		}
 
 		// Only placements the game itself allows are checked; a refusal from the game stands as it is.
 		if (result != kAllowedResult)
@@ -780,9 +778,9 @@ namespace
 		for (size_t i = 0; i < kZoneTypeCount; ++i)
 		{
 			const ZoneType type = ZoneTypeAt(i);
-			const ZoneTypeSettings& ts = g_settings.types[i];
+			const ZoneTypeSettings& zone_settings = g_settings.types[i];
 			out << ZoneTypeKey(type) << ": " << g_zones.Count(type) << " spot(s), "
-				<< (ts.enabled ? FormatFoundations(ts.range_foundations * kFoundationUnits) + " foundations" : std::string("off"));
+				<< (zone_settings.enabled ? FormatFoundations(zone_settings.range_foundations * kFoundationUnits) + " foundations" : std::string("off"));
 
 			if (verbose)
 			{
