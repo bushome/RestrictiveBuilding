@@ -1,6 +1,6 @@
 # RestrictiveBuilding (ASE)
 
-An [ArkServerApi](https://github.com/ArkServerApi/AseApi) plugin for ARK: Survival Evolved servers. It stops players
+An [AseApi](https://github.com/bushome/AseApi) plugin for ARK: Survival Evolved servers. It stops players
 from placing structures on top of the spots that matter: spawn points, beaver dams, mission, city and
 tribute terminals, supply drop points, orbital supply drop and element spots, explorer notes, and any
 custom locations you add in each server's config.
@@ -33,7 +33,7 @@ also rescans the map, because `ActorClasses` or `BPIgnore` may have changed.
 
 Requirements: Visual Studio 2026 with the "Desktop development with C++" workload (v145 toolset), and Git.
 
-ArkServerApi is a git submodule at `extern\AseApi`. After cloning the repository:
+AseApi is a git submodule at `extern\AseApi`. After cloning the repository:
 
 ```
 git submodule update --init --recursive
@@ -212,4 +212,4 @@ putting it on a server. `--shipped` also checks it against the shipped values.
 | `configs\config.commented.json` | The same configuration with every setting explained. Not read by the plugin. |
 | `configs\PluginInfo.json` | Plugin metadata read by ArkApi. |
 | `tests\logic_tests.cpp` | Stand-alone tests for `ZoneLogic.h` and the shipped config. |
-| `extern\AseApi` | ArkServerApi submodule the plugin builds against. |
+| `extern\AseApi` | AseApi submodule the plugin builds against. |
