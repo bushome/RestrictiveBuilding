@@ -1,6 +1,6 @@
 # RestrictiveBuilding (ASA)
 
-An [AsaApi](https://github.com/ArkServerApi/AsaApi) plugin for ARK: Survival Ascended servers. It stops players
+An [AsaApi](https://github.com/bushome/AsaApi) plugin for ARK: Survival Ascended servers. It stops players
 from placing structures on top of the spots that matter: spawn points, beaver dams, mission, city and
 tribute terminals, supply drop points, orbital supply drop and element spots, explorer notes, and any
 custom locations you add in each server's config.
@@ -42,7 +42,7 @@ git submodule update --init --recursive
 ```
 
 1. Build `extern\AsaApi\AsaApi.sln` (**Release / x64**) so `AsaApi.lib` lands in `extern\AsaApi\out_lib\`,
-   or copy `AsaApi.lib` there from the `Lib` folder of the AsaApi release zip your servers run.
+   or copy `AsaApi.lib` there from the [AsaApi release](https://github.com/bushome/AsaApi/releases).
 2. Open `RestrictiveBuilding.sln`, select **Release / x64**, build.
 
 `fmt` comes from vcpkg through the manifest in `vcpkg.json` (Visual Studio's bundled vcpkg; triplet
