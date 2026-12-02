@@ -5,10 +5,6 @@ from placing structures on top of the spots that matter: spawn points, beaver da
 tribute terminals, supply drop points, orbital supply drop and element spots, explorer notes, and any
 custom locations you add in each server's config.
 
-It replaces the paid *No Building On Stuff* plugin with the same zone types, ranges, whitelists, messages
-and custom locations, minus the TribeIDs and Permissions bypass lists: nobody is exempt, apart from admins
-when `AdminBuildOverride` is on.
-
 The ARK: Survival Ascended build lives in `..\ASA`.
 
 ## How it works
