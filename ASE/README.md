@@ -5,8 +5,6 @@ from placing structures on top of the spots that matter: spawn points, beaver da
 tribute terminals, supply drop points, orbital supply drop and element spots, explorer notes, and any
 custom locations you add in each server's config.
 
-Nobody is exempt from the zones, apart from admins when `AdminBuildOverride` is on.
-
 The ARK: Survival Ascended build lives in `..\ASA`.
 
 ## How it works
