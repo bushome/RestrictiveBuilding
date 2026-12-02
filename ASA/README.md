@@ -69,11 +69,9 @@ git add extern\AsaApi
 The server machine needs a Microsoft Visual C++ x64 Redistributable at least as new as the Visual Studio
 the plugin was built with.
 
-1. Remove any other plugin that blocks building near these spots first. Both would hook the same
-   function, so running them together would refuse placements twice and send two messages.
-2. Copy the `out\RestrictiveBuilding` folder to `ShooterGame\Binaries\Win64\ArkApi\Plugins\`. The folder and
+1. Copy the `out\RestrictiveBuilding` folder to `ShooterGame\Binaries\Win64\ArkApi\Plugins\`. The folder and
    the DLL must keep the same name.
-3. Start the server. `ArkApi.log` shows `Config loaded: ...`, and about 15 seconds after the server is up,
+2. Start the server. `ArkApi.log` shows `Config loaded: ...`, and about 15 seconds after the server is up,
    and once that first scan has worked through the map,
    `Scan 1: ... actors in N s (... ms of work, worst tick ... ms). Spots: SpawnPoints=..., ...`.
 
