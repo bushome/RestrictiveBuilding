@@ -16,7 +16,8 @@
 // Everything here runs on the game thread (the hook, ArkApi's one-second timer callback and the
 // commands), so the globals below need no locking.
 
-#include <bit> // ArkServerApi's UE.h uses std::bit_cast without including <bit>
+#include <bit>
+#include <cstring> // ArkServerApi's UE.h uses std::bit_cast without including <bit>
 
 #include "API/ARK/Ark.h"
 #include "Logger/Logger.h"
@@ -122,11 +123,8 @@ namespace
 	// A scan in progress. Matches keep their location and class name, not the actor, so an actor that
 	// goes away mid-scan (a destroyed beaver dam) leaves nothing stale behind. Spots found earlier stay in
 	// force until the scan finishes, so placements are never unprotected while it runs.
-	// Set of actor pointers seen by a scan, used to check that a supply volume's spawn point entries are
-	// real actors. One flat table sized from the previous scan: inserting never allocates per element and
-	// never rehashes mid-scan (which made one slice of the scan cost several ms), and releasing it at the
-	// end is a single free instead of one per actor.
-	class PointerSet
+	// Resolve supply point candidates against live weak references captured as the scan advances.
+	class ActorSet
 	{
 	public:
 		void Reserve(size_t expected)
@@ -134,71 +132,77 @@ namespace
 			size_t capacity = 1024;
 			while (capacity < expected * 2)
 				capacity <<= 1;
-			slots_.assign(capacity, 0);
+			slots_.assign(capacity, {});
 			size_ = 0;
 		}
 
-		void Insert(const void* pointer)
+		void Insert(AActor* actor)
 		{
-			const uintptr_t value = reinterpret_cast<uintptr_t>(pointer);
-			if (value == 0)
-				return;
 			if ((size_ + 1) * 2 > slots_.size())
 				Grow();
-			size_t index = Slot(value);
-			while (slots_[index] != 0)
-			{
-				if (slots_[index] == value)
-					return;
-				index = (index + 1) & (slots_.size() - 1);
-			}
-			slots_[index] = value;
-			++size_;
+			Insert({actor, GetWeakReference(actor)});
 		}
 
-		size_t count(const void* pointer) const
+		AActor* Find(const AActor* actor) const
 		{
-			const uintptr_t value = reinterpret_cast<uintptr_t>(pointer);
-			if (value == 0 || slots_.empty())
-				return 0;
+			if (!actor || slots_.empty())
+				return nullptr;
+			const auto value = reinterpret_cast<uintptr_t>(actor);
 			size_t index = Slot(value);
-			while (slots_[index] != 0)
+			while (slots_[index].address)
 			{
-				if (slots_[index] == value)
-					return 1;
+				if (slots_[index].address == actor)
+				{
+					auto reference = slots_[index].reference;
+					return reference.Get();
+				}
 				index = (index + 1) & (slots_.size() - 1);
 			}
-			return 0;
+			return nullptr;
 		}
 
 		void Release()
 		{
-			std::vector<uintptr_t>().swap(slots_);
+			std::vector<Entry>().swap(slots_);
 			size_ = 0;
 		}
 
 	private:
+		struct Entry
+		{
+			AActor* address = nullptr;
+			TWeakObjectPtr<AActor> reference;
+		};
+
 		size_t Slot(uintptr_t value) const
 		{
-			// Actors are 16-byte aligned; drop the low bits, then spread with a multiplicative hash.
 			return static_cast<size_t>(((value >> 4) * 0x9E3779B97F4A7C15ull) >> 20) & (slots_.size() - 1);
 		}
 
-		// Only when the map grew past twice the previous scan; a fresh table is built.
+		void Insert(const Entry& entry)
+		{
+			size_t index = Slot(reinterpret_cast<uintptr_t>(entry.address));
+			while (slots_[index].address && slots_[index].address != entry.address)
+				index = (index + 1) & (slots_.size() - 1);
+			if (!slots_[index].address)
+				++size_;
+			slots_[index] = entry;
+		}
+
 		void Grow()
 		{
-			std::vector<uintptr_t> old;
+			std::vector<Entry> old;
 			old.swap(slots_);
-			slots_.assign((std::max)(old.size() * 2, static_cast<size_t>(1024)), 0);
+			slots_.assign((std::max)(old.size() * 2, static_cast<size_t>(1024)), {});
 			size_ = 0;
-			for (uintptr_t value : old)
+			for (const auto& entry : old)
 			{
-				if (value != 0)
-					Insert(reinterpret_cast<const void*>(value));
+				if (entry.address)
+					Insert(entry);
 			}
 		}
 
-		std::vector<uintptr_t> slots_;
+		std::vector<Entry> slots_;
 		size_t size_ = 0;
 	};
 
@@ -219,8 +223,8 @@ namespace
 		double busy_ms = 0.0;
 		double worst_tick_ms = 0.0;
 		size_t seen = 0;
-		PointerSet known;
-		std::vector<AActor*> supply_volumes;
+		ActorSet known;
+		std::vector<TWeakObjectPtr<AActor>> supply_volumes;
 		std::vector<PendingSpot> matches;
 	};
 	ScanJob g_scan;
@@ -355,19 +359,6 @@ namespace
 
 	// Copies a pointer-sized value from game memory, returning false instead of crashing if the
 	// address cannot be read. No C++ objects in here: __try needs a function without unwinding.
-	bool ReadPointerGuarded(const unsigned char* base, size_t offset, const void** out)
-	{
-		__try
-		{
-			*out = *reinterpret_cast<const void* const*>(base + offset);
-			return true;
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			return false;
-		}
-	}
-
 	template <typename Visitor>
 	void ForEachWorldActor(UWorld* world, Visitor&& visit)
 	{
@@ -391,58 +382,70 @@ namespace
 			++g_stats.classes[static_cast<size_t>(type)][source];
 	}
 
-	void ReadSupplyDropPoints(const std::vector<AActor*>& volumes, const PointerSet& known)
+	void ReadSupplyDropPoints(const std::vector<TWeakObjectPtr<AActor>>& volumes, const ActorSet& known)
 	{
-		const auto is_known = [&known](const void* pointer) { return known.count(pointer) != 0; };
+		if (volumes.empty())
+			return;
 
-		// The spawn point list's element type is not in the API headers. Its first member is the spawn
-		// point actor; work out the element size once, from the longest list.
-		if (g_stats.supply_stride == 0)
+		// Reflected native struct, verified on Aquatica PDB 1ea687d3-de66-46b6-9539-7c3a51eb5a46 age 1.
+		const auto static_struct = reinterpret_cast<UScriptStruct* (*)()>(
+			GetAddress("FSupplyCrateSpawnPointEntry.StaticStruct"));
+		if (!static_struct)
 		{
-			const RawArray* longest = nullptr;
-			for (AActor* volume : volumes)
-			{
-				const RawArray* entries = GetNativePointerField<RawArray*>(volume, kSupplySpawnPointsField);
-				if (entries->data != nullptr && entries->num > 0 && (longest == nullptr || entries->num > longest->num))
-					longest = entries;
-			}
+			g_stats.supply_unreadable = true;
+			return;
+		}
 
-			if (longest != nullptr && longest->num >= 2)
+		auto* type = static_struct();
+		UProperty* point_property = nullptr;
+		if (type)
+		{
+			for (auto* property = type->PropertyLinkField(); property; property = property->PropertyLinkNextField())
 			{
-				const unsigned char* data = longest->data;
-				g_stats.supply_stride = DetectLeadingPointerStride(longest->num,
-					[data](size_t offset, const void*& out) { return ReadPointerGuarded(data, offset, &out); }, is_known);
-
-				if (g_stats.supply_stride != 0 && g_settings.log_scans)
-					Log::GetLog()->info("Supply drop points: spawn point entries are {} bytes", g_stats.supply_stride);
-				else if (g_stats.supply_stride == 0)
-					g_stats.supply_unreadable = true;
+				if (property->NameField().ToString() == FString("LinkedSpawnPoint"))
+				{
+					point_property = property;
+					break;
+				}
 			}
 		}
 
-		for (AActor* volume : volumes)
+		const int stride = type ? type->PropertiesSizeField() : 0;
+		const int offset = point_property ? point_property->Offset_InternalField() : -1;
+		const auto* object_property_class = UObjectProperty::StaticClass();
+		if (!point_property || !object_property_class || point_property->ClassField() != object_property_class
+			|| point_property->ArrayDimField() != 1 || point_property->ElementSizeField() != sizeof(AActor*)
+			|| stride < static_cast<int>(sizeof(AActor*)) || offset < 0 || offset > stride - static_cast<int>(sizeof(AActor*)))
 		{
-			const RawArray* entries = GetNativePointerField<RawArray*>(volume, kSupplySpawnPointsField);
-			if (entries->data == nullptr || entries->num <= 0)
+			g_stats.supply_unreadable = true;
+			return;
+		}
+
+		g_stats.supply_stride = stride;
+		for (auto reference : volumes)
+		{
+			AActor* volume = reference.Get();
+			if (!volume)
+				continue;
+			const auto* entries = GetNativePointerField<RawArray*>(volume, kSupplySpawnPointsField);
+			if (!entries->data || entries->num <= 0 || entries->num > entries->max)
 				continue;
 
-			// Element 0 sits at offset 0 whatever the element size is.
-			const int count = g_stats.supply_stride != 0 ? entries->num : 1;
-			for (int i = 0; i < count; ++i)
+			for (int i = 0; i < entries->num; ++i)
 			{
-				const void* pointer = nullptr;
-				if (!ReadPointerGuarded(entries->data, static_cast<size_t>(i) * g_stats.supply_stride, &pointer))
-					break;
-				if (pointer == nullptr || !is_known(pointer))
+				AActor* pointer = nullptr;
+				const auto* element = entries->data + static_cast<size_t>(i) * stride;
+				std::memcpy(&pointer, element + offset, sizeof(pointer));
+				auto* point = known.Find(pointer);
+				if (!point)
 					continue;
 
-				AActor* point = static_cast<AActor*>(const_cast<void*>(pointer));
-				const ClassEntry& point_entry = EntryFor(point->ClassField());
-				if (point_entry.is_supply_volume)
-					continue; // a volume listed as its own spawn point: its center is not a drop point
+				const ClassEntry& entry = EntryFor(point->ClassField());
+				if (entry.is_supply_volume)
+					continue;
 
 				++g_stats.supply_points_read;
-				AddSpot(ZoneType::SupplyDrops, ActorLocation(point), OwnClassName(point_entry.info));
+				AddSpot(ZoneType::SupplyDrops, ActorLocation(point), OwnClassName(entry.info));
 			}
 		}
 	}
@@ -455,7 +458,13 @@ namespace
 	void StartScan(bool rebuild)
 	{
 		const bool was_rebuild = g_scan.running && g_scan.rebuild;
+		auto volumes = std::move(g_scan.supply_volumes);
+		auto matches = std::move(g_scan.matches);
+		volumes.clear();
+		matches.clear();
 		g_scan = ScanJob();
+		g_scan.supply_volumes = std::move(volumes);
+		g_scan.matches = std::move(matches);
 		g_scan.running = true;
 		g_scan.rebuild = rebuild || was_rebuild;
 		g_scan.started = Clock::now();
@@ -559,7 +568,7 @@ namespace
 
 				const ClassEntry& entry = EntryFor(actor->ClassField());
 				if (entry.is_supply_volume)
-					g_scan.supply_volumes.push_back(actor);
+					g_scan.supply_volumes.push_back(GetWeakReference(actor));
 
 				// Player and tribe owned actors never create a zone (a Tek Transmitter is a tribute terminal).
 				if (entry.zone_mask != 0 && actor->TargetingTeamField() < kFirstPlayerTeam)
@@ -709,9 +718,6 @@ namespace
 	{
 		const int result = APrimalStructure_IsAllowedToBuild_original(_this, PC, AtLocation, AtRotation, OutPlacementData,
 			bDontAdjustForMaxRange, PlayerViewRotation, bFinalPlacement);
-
-		// Historical note from the retired placement probe:
-		// Placement trace while testing (LogBlockedPlacements): every call, with the game's own result.
 
 		// Only placements the game itself allows are checked; a refusal from the game stands as it is.
 		if (result != kAllowedResult)
