@@ -17,6 +17,7 @@
 #include "API/ARK/Ark.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <map>
@@ -50,7 +51,6 @@ namespace
 
 	// Field paths the scan reads. Both exist in the game's own symbol data.
 	const char* const kLevelActorsField = "ULevel.Actors2";
-	const char* const kSupplySpawnPointsField = "ASupplyCrateSpawningVolume.LinkedSpawnPointEntries";
 
 	// IsAllowedToBuild returns 1 when the game allows a placement (seen in placement traces on ASA and ASE).
 	// The plugin refuses by returning 0 instead.
@@ -105,6 +105,8 @@ namespace
 	std::unordered_map<AShooterPlayerController*, Clock::time_point> g_last_message;
 
 	bool g_hook_installed = false;
+	bool g_initialized = false;
+	std::atomic<DWORD> g_game_thread{ 0 };
 	std::string g_help_command; // registered chat command, if any
 
 	int g_ready_seconds = 0;     // seconds since the server reported ready
@@ -212,7 +214,7 @@ namespace
 		double worst_tick_ms = 0.0;
 		size_t seen = 0;
 		PointerSet known;
-		std::vector<AActor*> supply_volumes;
+		std::vector<TWeakObjectPtr<AActor>> supply_volumes;
 		std::vector<PendingSpot> matches;
 	};
 	ScanJob g_scan;
@@ -372,56 +374,82 @@ namespace
 			++g_stats.classes[static_cast<size_t>(type)][source];
 	}
 
-	void ReadSupplyDropPoints(const std::vector<AActor*>& volumes, const PointerSet& known)
+	std::string FieldKind(FField* field)
 	{
-		const auto is_known = [&known](const void* pointer) { return known.count(pointer) != 0; };
+		auto* kind = *GetNativePointerField<void**>(field, "FField.ClassPrivate");
+		return kind ? GetNativePointerField<FName*>(kind, "FFieldClass.Name")->ToString().ToString() : std::string{};
+	}
 
-		// The spawn point list's element type is not in the API headers. Its first member is the spawn
-		// point actor; work out the element size once, from the longest list.
-		if (g_stats.supply_stride == 0)
+	void ReadSupplyDropPoints(std::vector<TWeakObjectPtr<AActor>>& volumes, const PointerSet& known)
+	{
+		for (auto& ref : volumes)
 		{
-			const RawArray* longest = nullptr;
-			for (AActor* volume : volumes)
-			{
-				const RawArray* entries = GetNativePointerField<RawArray*>(volume, kSupplySpawnPointsField);
-				if (entries->data != nullptr && entries->num > 0 && (longest == nullptr || entries->num > longest->num))
-					longest = entries;
-			}
-
-			if (longest != nullptr && longest->num >= 2)
-			{
-				const unsigned char* data = longest->data;
-				g_stats.supply_stride = DetectLeadingPointerStride(longest->num,
-					[data](size_t offset, const void*& out) { return ReadPointerGuarded(data, offset, &out); }, is_known);
-
-				if (g_stats.supply_stride != 0 && g_settings.log_scans)
-					Log::GetLog()->info("Supply drop points: spawn point entries are {} bytes", g_stats.supply_stride);
-				else if (g_stats.supply_stride == 0)
-					g_stats.supply_unreadable = true;
-			}
-		}
-
-		for (AActor* volume : volumes)
-		{
-			const RawArray* entries = GetNativePointerField<RawArray*>(volume, kSupplySpawnPointsField);
-			if (entries->data == nullptr || entries->num <= 0)
+			auto* volume = ref.Get();
+			if (!volume || volume->GetWorld() != World())
 				continue;
 
-			// Element 0 sits at offset 0 whatever the element size is.
-			const int count = g_stats.supply_stride != 0 ? entries->num : 1;
-			for (int i = 0; i < count; ++i)
+			auto* field = volume->ClassField()->FindPropertyByName(FName("LinkedSpawnPointEntries"));
+			if (!field || FieldKind(field) != "ArrayProperty" || field->ArrayDimField() != 1 ||
+			    field->ElementSizeField() != sizeof(RawArray) || field->Offset_InternalField() < 0 ||
+			    volume->ClassField()->PropertiesSizeField() - field->Offset_InternalField() < static_cast<int>(sizeof(RawArray)))
+			{
+				g_stats.supply_unreadable = true;
+				continue;
+			}
+			auto* inner = *GetNativePointerField<FProperty**>(field, "FArrayProperty.Inner");
+			if (!inner || inner->ElementSizeField() <= 0 || FieldKind(inner) != "StructProperty")
+			{
+				g_stats.supply_unreadable = true;
+				continue;
+			}
+			auto* entry = *GetNativePointerField<UScriptStruct**>(inner, "FStructProperty.Struct");
+			const int stride = inner->ElementSizeField();
+			FProperty* member = nullptr;
+			bool ambiguous = false;
+			int fields = 0;
+			for (auto* candidate = entry ? entry->ChildPropertiesField() : nullptr;
+			     candidate && fields++ < 128; candidate = candidate->NextField())
+			{
+				auto* property = static_cast<FProperty*>(candidate);
+				if (FieldKind(property) != "ObjectProperty" || property->ArrayDimField() != 1 ||
+				    property->ElementSizeField() != sizeof(AActor*) || property->Offset_InternalField() < 0 ||
+				    property->Offset_InternalField() > stride - static_cast<int>(sizeof(AActor*)))
+					continue;
+				auto* cls = *GetNativePointerField<UClass**>(property, "FObjectPropertyBase.PropertyClass");
+				if (!cls || !cls->IsChildOf(AActor::StaticClass()))
+					continue;
+				if (member)
+				{
+					ambiguous = true;
+					break;
+				}
+				member = property;
+			}
+			if (!member || ambiguous || fields > 128)
+			{
+				g_stats.supply_unreadable = true;
+				continue;
+			}
+
+			const auto* entries = reinterpret_cast<const RawArray*>(
+				reinterpret_cast<const unsigned char*>(volume) + field->Offset_InternalField());
+			if (!entries->data || entries->num <= 0 || entries->num > entries->max)
+				continue;
+			g_stats.supply_stride = stride;
+			for (int i = 0; i < entries->num; ++i)
 			{
 				const void* pointer = nullptr;
-				if (!ReadPointerGuarded(entries->data, static_cast<size_t>(i) * g_stats.supply_stride, &pointer))
+				const size_t offset = static_cast<size_t>(i) * stride + member->Offset_InternalField();
+				if (!ReadPointerGuarded(entries->data, offset, &pointer))
 					break;
-				if (pointer == nullptr || !is_known(pointer))
+				if (!pointer || !known.count(pointer))
 					continue;
-
-				AActor* point = static_cast<AActor*>(const_cast<void*>(pointer));
-				const ClassEntry& point_entry = EntryFor(point->ClassField());
+				auto* point = static_cast<AActor*>(const_cast<void*>(pointer));
+				if (point->GetWorld() != World())
+					continue;
+				const auto& point_entry = EntryFor(point->ClassField());
 				if (point_entry.is_supply_volume)
-					continue; // a volume listed as its own spawn point: its center is not a drop point
-
+					continue;
 				++g_stats.supply_points_read;
 				AddSpot(ZoneType::SupplyDrops, ToVec(point->GetLocation()), OwnClassName(point_entry.info));
 			}
@@ -540,7 +568,7 @@ namespace
 
 				const ClassEntry& entry = EntryFor(actor->ClassField());
 				if (entry.is_supply_volume)
-					g_scan.supply_volumes.push_back(actor);
+					g_scan.supply_volumes.push_back(GetWeakReference(actor));
 
 				// Player and tribe owned actors never create a zone (a Tek Transmitter is a tribute terminal).
 				if (entry.zone_mask != 0 && actor->TargetingTeamField() < kFirstPlayerTeam)
@@ -696,7 +724,7 @@ namespace
 		// Placement trace while testing (LogBlockedPlacements): every call, with the game's own result.
 
 		// Only placements the game itself allows are checked; a refusal from the game stands as it is.
-		if (result != kAllowedResult)
+		if (result != kAllowedResult || g_game_thread.load(std::memory_order_relaxed) != GetCurrentThreadId())
 			return result;
 
 		try
@@ -1077,7 +1105,12 @@ namespace
 // Called by AsaApi when the plugin is loaded.
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
+	if (g_initialized)
+		return;
 	Log::Get().Init(PROJECT_NAME);
+	for (const char* name : { "FField.ClassPrivate", "FFieldClass.Name",
+	     "FArrayProperty.Inner", "FStructProperty.Struct", "FObjectPropertyBase.PropertyClass" })
+		GetAddress(static_cast<const void*>(nullptr), name);
 
 	std::string error;
 	if (!ReloadSettings(error))
@@ -1103,11 +1136,17 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 	AsaApi::GetCommands().AddRconCommand(kCmdDestroy, &RconDestroy);
 
 	AsaApi::GetCommands().AddOnTimerCallback(kTimerId, &SafeTimer);
+	g_game_thread.store(GetCurrentThreadId());
+	g_initialized = true;
 }
 
 // Called by AsaApi when the plugin is unloaded.
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
+	if (!g_initialized)
+		return;
+	g_initialized = false;
+	g_game_thread.store(0);
 	AsaApi::GetCommands().RemoveOnTimerCallback(kTimerId);
 
 	for (const char* command : { kCmdReload, kCmdRescan, kCmdReport, kCmdNearby, kCmdDestroy })
