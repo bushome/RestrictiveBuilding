@@ -1,6 +1,6 @@
 # RestrictiveBuilding (ASE)
 
-An [AseApi](https://github.com/bushome/AseApi) plugin for ARK: Survival Evolved servers. It stops players
+An [AseApi](https://github.com/bushome/AseApi-Aquatica) plugin for ARK: Survival Evolved servers. It stops players
 from placing structures on top of the spots that matter: spawn points, beaver dams, mission, city and
 tribute terminals, supply drop points, orbital supply drop and element spots, explorer notes, and any
 custom locations you add in each server's config.
