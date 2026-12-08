@@ -412,7 +412,15 @@ namespace
 
 		const int stride = type ? type->PropertiesSizeField() : 0;
 		const int offset = point_property ? point_property->Offset_InternalField() : -1;
-		const auto* object_property_class = UObjectProperty::StaticClass();
+		// Called by name: only some AseApi builds declare UObjectProperty::StaticClass, and on the others the
+		// call would resolve to UObject::StaticClass and never match.
+		static UClass* const object_property_class = []() -> UClass*
+		{
+			const LPVOID address = GetAddress("UObjectProperty.StaticClass");
+			if (address == nullptr || address == static_cast<LPVOID>(GetModuleHandleW(nullptr)))
+				return nullptr;
+			return reinterpret_cast<UClass* (*)()>(address)();
+		}();
 		if (!point_property || !object_property_class || point_property->ClassField() != object_property_class
 			|| point_property->ArrayDimField() != 1 || point_property->ElementSizeField() != sizeof(AActor*)
 			|| stride < static_cast<int>(sizeof(AActor*)) || offset < 0 || offset > stride - static_cast<int>(sizeof(AActor*)))
