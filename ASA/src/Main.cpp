@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "ZoneLogic.h"
+#include "PluginGuards.h"
 
 #ifndef PROJECT_NAME
 #define PROJECT_NAME "RestrictiveBuilding"
@@ -108,6 +109,7 @@ namespace
 	bool g_initialized = false;
 	std::atomic<DWORD> g_game_thread{ 0 };
 	std::string g_help_command; // registered chat command, if any
+	PluginGuards::Registration g_help_registration; // g_help_command's registration; replaced on rename
 
 	int g_ready_seconds = 0;     // seconds since the server reported ready
 	bool g_first_scan_done = false;
@@ -622,12 +624,11 @@ namespace
 		if (g_help_command == g_settings.chat.help_command)
 			return;
 
-		if (!g_help_command.empty())
-			AsaApi::GetCommands().RemoveChatCommand(FString(g_help_command));
+		g_help_registration.Reset(); // the old name goes before the new one is added
 
 		g_help_command = g_settings.chat.help_command;
 		if (!g_help_command.empty())
-			AsaApi::GetCommands().AddChatCommand(FString(g_help_command), &HelpChat);
+			g_help_registration = PluginGuards::ChatCommand(FString(g_help_command), &HelpChat);
 	}
 
 	bool ReloadSettings(std::string& error)
@@ -1102,6 +1103,33 @@ namespace
 	}
 } // namespace
 
+namespace
+{
+	// Everything registered with the API at load (PluginGuards.h). Destroying it removes the commands
+	// and the timer, then disables the hook. g_hook_installed mirrors the hook guard. The help chat
+	// command is g_help_registration, since reload can rename it.
+	struct Registrations
+	{
+		PluginGuards::HookGuard build_hook;
+		std::vector<PluginGuards::Registration> commands; // console/RCON commands and the timer
+	};
+	std::unique_ptr<Registrations> g_registrations; // created in Plugin_Init, destroyed in Plugin_Unload
+
+	// Installs a hook the plugin can run without: returns an empty guard if SetHook fails.
+	template <class Detour, class Original>
+	PluginGuards::HookGuard TryHook(const char* name, Detour detour, Original** original)
+	{
+		try
+		{
+			return PluginGuards::HookGuard(name, detour, original);
+		}
+		catch (const std::exception&)
+		{
+			return {};
+		}
+	}
+} // namespace
+
 // Called by AsaApi when the plugin is loaded.
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
@@ -1119,23 +1147,26 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 		Log::GetLog()->error("Nothing is protected until config.json is fixed and {} is run", kCmdReload);
 	}
 
-	g_hook_installed = AsaApi::GetHooks().SetHook(kHookIsAllowedToBuild,
-		reinterpret_cast<LPVOID>(&Hook_APrimalStructure_IsAllowedToBuild), &APrimalStructure_IsAllowedToBuild_original);
+	g_registrations = std::make_unique<Registrations>();
+	g_registrations->build_hook = TryHook(kHookIsAllowedToBuild, &Hook_APrimalStructure_IsAllowedToBuild,
+		&APrimalStructure_IsAllowedToBuild_original);
+	g_hook_installed = g_registrations->build_hook.Installed();
 	if (!g_hook_installed)
 		Log::GetLog()->error("Could not hook {}; placements cannot be checked", kHookIsAllowedToBuild);
 
-	AsaApi::GetCommands().AddConsoleCommand(kCmdReload, &ConsoleReload);
-	AsaApi::GetCommands().AddConsoleCommand(kCmdRescan, &ConsoleRescan);
-	AsaApi::GetCommands().AddConsoleCommand(kCmdReport, &ConsoleReport);
-	AsaApi::GetCommands().AddConsoleCommand(kCmdNearby, &ConsoleNearby);
-	AsaApi::GetCommands().AddConsoleCommand(kCmdDestroy, &ConsoleDestroy);
+	auto& commands = g_registrations->commands;
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdReload, &ConsoleReload));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdRescan, &ConsoleRescan));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdReport, &ConsoleReport));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdNearby, &ConsoleNearby));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdDestroy, &ConsoleDestroy));
 
-	AsaApi::GetCommands().AddRconCommand(kCmdReload, &RconReload);
-	AsaApi::GetCommands().AddRconCommand(kCmdRescan, &RconRescan);
-	AsaApi::GetCommands().AddRconCommand(kCmdReport, &RconReport);
-	AsaApi::GetCommands().AddRconCommand(kCmdDestroy, &RconDestroy);
+	commands.push_back(PluginGuards::RconCommand(kCmdReload, &RconReload));
+	commands.push_back(PluginGuards::RconCommand(kCmdRescan, &RconRescan));
+	commands.push_back(PluginGuards::RconCommand(kCmdReport, &RconReport));
+	commands.push_back(PluginGuards::RconCommand(kCmdDestroy, &RconDestroy));
 
-	AsaApi::GetCommands().AddOnTimerCallback(kTimerId, &SafeTimer);
+	commands.push_back(PluginGuards::TimerCallback(kTimerId, &SafeTimer));
 	g_game_thread.store(GetCurrentThreadId());
 	g_initialized = true;
 }
@@ -1147,22 +1178,8 @@ extern "C" __declspec(dllexport) void Plugin_Unload()
 		return;
 	g_initialized = false;
 	g_game_thread.store(0);
-	AsaApi::GetCommands().RemoveOnTimerCallback(kTimerId);
-
-	for (const char* command : { kCmdReload, kCmdRescan, kCmdReport, kCmdNearby, kCmdDestroy })
-		AsaApi::GetCommands().RemoveConsoleCommand(command);
-	for (const char* command : { kCmdReload, kCmdRescan, kCmdReport, kCmdDestroy })
-		AsaApi::GetCommands().RemoveRconCommand(command);
-
-	if (!g_help_command.empty())
-	{
-		AsaApi::GetCommands().RemoveChatCommand(FString(g_help_command));
-		g_help_command.clear();
-	}
-
-	if (g_hook_installed)
-	{
-		AsaApi::GetHooks().DisableHook(kHookIsAllowedToBuild, reinterpret_cast<LPVOID>(&Hook_APrimalStructure_IsAllowedToBuild));
-		g_hook_installed = false;
-	}
+	g_help_registration.Reset();
+	g_help_command.clear();
+	g_registrations.reset(); // removes the commands and the timer, then disables the hook
+	g_hook_installed = false;
 }

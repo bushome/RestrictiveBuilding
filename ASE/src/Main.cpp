@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "ZoneLogic.h"
+#include "PluginGuards.h"
 
 #ifndef PROJECT_NAME
 #define PROJECT_NAME "RestrictiveBuilding"
@@ -115,6 +116,7 @@ namespace
 
 	bool g_hook_installed = false;
 	std::string g_help_command; // registered chat command, if any
+	PluginGuards::Registration g_help_registration; // g_help_command's registration; replaced on rename
 
 	int g_ready_seconds = 0;     // seconds since the server reported ready
 	bool g_first_scan_done = false;
@@ -412,7 +414,15 @@ namespace
 
 		const int stride = type ? type->PropertiesSizeField() : 0;
 		const int offset = point_property ? point_property->Offset_InternalField() : -1;
-		const auto* object_property_class = UObjectProperty::StaticClass();
+		// Called by name: only some AseApi builds declare UObjectProperty::StaticClass, and on the others the
+		// call would resolve to UObject::StaticClass and never match.
+		static UClass* const object_property_class = []() -> UClass*
+		{
+			const LPVOID address = GetAddress("UObjectProperty.StaticClass");
+			if (address == nullptr || address == static_cast<LPVOID>(GetModuleHandleW(nullptr)))
+				return nullptr;
+			return reinterpret_cast<UClass* (*)()>(address)();
+		}();
 		if (!point_property || !object_property_class || point_property->ClassField() != object_property_class
 			|| point_property->ArrayDimField() != 1 || point_property->ElementSizeField() != sizeof(AActor*)
 			|| stride < static_cast<int>(sizeof(AActor*)) || offset < 0 || offset > stride - static_cast<int>(sizeof(AActor*)))
@@ -622,12 +632,11 @@ namespace
 		if (g_help_command == g_settings.chat.help_command)
 			return;
 
-		if (!g_help_command.empty())
-			ArkApi::GetCommands().RemoveChatCommand(FString(g_help_command));
+		g_help_registration.Reset(); // the old name goes before the new one is added
 
 		g_help_command = g_settings.chat.help_command;
 		if (!g_help_command.empty())
-			ArkApi::GetCommands().AddChatCommand(FString(g_help_command), &HelpChat);
+			g_help_registration = PluginGuards::ChatCommand(FString(g_help_command), &HelpChat);
 	}
 
 	bool ReloadSettings(std::string& error)
@@ -1098,6 +1107,33 @@ namespace
 	}
 } // namespace
 
+namespace
+{
+	// Everything registered with the API at load (PluginGuards.h). Destroying it removes the commands
+	// and the timer, then disables the hook. g_hook_installed mirrors the hook guard. The help chat
+	// command is g_help_registration, since reload can rename it.
+	struct Registrations
+	{
+		PluginGuards::HookGuard build_hook;
+		std::vector<PluginGuards::Registration> commands; // console/RCON commands and the timer
+	};
+	std::unique_ptr<Registrations> g_registrations; // created in Plugin_Init, destroyed in Plugin_Unload
+
+	// Installs a hook the plugin can run without: returns an empty guard if SetHook fails.
+	template <class Detour, class Original>
+	PluginGuards::HookGuard TryHook(const char* name, Detour detour, Original** original)
+	{
+		try
+		{
+			return PluginGuards::HookGuard(name, detour, original);
+		}
+		catch (const std::exception&)
+		{
+			return {};
+		}
+	}
+} // namespace
+
 // Called by ArkApi when the plugin is loaded.
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
@@ -1110,44 +1146,33 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 		Log::GetLog()->error("Nothing is protected until config.json is fixed and {} is run", kCmdReload);
 	}
 
-	g_hook_installed = ArkApi::GetHooks().SetHook(kHookIsAllowedToBuild,
-		reinterpret_cast<LPVOID>(&Hook_APrimalStructure_IsAllowedToBuild), &APrimalStructure_IsAllowedToBuild_original);
+	g_registrations = std::make_unique<Registrations>();
+	g_registrations->build_hook = TryHook(kHookIsAllowedToBuild, &Hook_APrimalStructure_IsAllowedToBuild,
+		&APrimalStructure_IsAllowedToBuild_original);
+	g_hook_installed = g_registrations->build_hook.Installed();
 	if (!g_hook_installed)
 		Log::GetLog()->error("Could not hook {}; placements cannot be checked", kHookIsAllowedToBuild);
 
-	ArkApi::GetCommands().AddConsoleCommand(kCmdReload, &ConsoleReload);
-	ArkApi::GetCommands().AddConsoleCommand(kCmdRescan, &ConsoleRescan);
-	ArkApi::GetCommands().AddConsoleCommand(kCmdReport, &ConsoleReport);
-	ArkApi::GetCommands().AddConsoleCommand(kCmdNearby, &ConsoleNearby);
-	ArkApi::GetCommands().AddConsoleCommand(kCmdDestroy, &ConsoleDestroy);
+	auto& commands = g_registrations->commands;
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdReload, &ConsoleReload));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdRescan, &ConsoleRescan));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdReport, &ConsoleReport));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdNearby, &ConsoleNearby));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdDestroy, &ConsoleDestroy));
 
-	ArkApi::GetCommands().AddRconCommand(kCmdReload, &RconReload);
-	ArkApi::GetCommands().AddRconCommand(kCmdRescan, &RconRescan);
-	ArkApi::GetCommands().AddRconCommand(kCmdReport, &RconReport);
-	ArkApi::GetCommands().AddRconCommand(kCmdDestroy, &RconDestroy);
+	commands.push_back(PluginGuards::RconCommand(kCmdReload, &RconReload));
+	commands.push_back(PluginGuards::RconCommand(kCmdRescan, &RconRescan));
+	commands.push_back(PluginGuards::RconCommand(kCmdReport, &RconReport));
+	commands.push_back(PluginGuards::RconCommand(kCmdDestroy, &RconDestroy));
 
-	ArkApi::GetCommands().AddOnTimerCallback(kTimerId, &SafeTimer);
+	commands.push_back(PluginGuards::TimerCallback(kTimerId, &SafeTimer));
 }
 
 // Called by ArkApi when the plugin is unloaded.
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	ArkApi::GetCommands().RemoveOnTimerCallback(kTimerId);
-
-	for (const char* command : { kCmdReload, kCmdRescan, kCmdReport, kCmdNearby, kCmdDestroy })
-		ArkApi::GetCommands().RemoveConsoleCommand(command);
-	for (const char* command : { kCmdReload, kCmdRescan, kCmdReport, kCmdDestroy })
-		ArkApi::GetCommands().RemoveRconCommand(command);
-
-	if (!g_help_command.empty())
-	{
-		ArkApi::GetCommands().RemoveChatCommand(FString(g_help_command));
-		g_help_command.clear();
-	}
-
-	if (g_hook_installed)
-	{
-		ArkApi::GetHooks().DisableHook(kHookIsAllowedToBuild, reinterpret_cast<LPVOID>(&Hook_APrimalStructure_IsAllowedToBuild));
-		g_hook_installed = false;
-	}
+	g_help_registration.Reset();
+	g_help_command.clear();
+	g_registrations.reset(); // removes the commands and the timer, then disables the hook
+	g_hook_installed = false;
 }
