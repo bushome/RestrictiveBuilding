@@ -3,7 +3,7 @@
     "Enabled": true,
     "AdminBuildOverride": false,
     "RescanIntervalMinutes": 10,
-    "LogBlockedPlacements": true,
+    "LogBlockedPlacements": false,
     "LogScans": true,
     "ReadSupplyCrateVolumes": true
   },

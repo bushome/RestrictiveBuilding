@@ -43,6 +43,7 @@ The zone logic (`src/ZoneLogic.h`), the tests and the configs are the same in bo
 - ASA: supply drop points are protected again. Versions 1.2 and 1.3 could not read them. `DestroyStuff` now also lists structures built on them since; check the list before using `confirm`.
 - `DestroyStuff` does nothing while the plugin is turned off or its config could not be loaded.
 - `Rescan` and `Reload` keep the beaver dams found earlier.
+- The shipped `config.json` no longer writes every refused placement to the log (`LogBlockedPlacements`).
 
 ## Development
 
