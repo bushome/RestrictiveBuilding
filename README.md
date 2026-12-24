@@ -36,14 +36,13 @@ git submodule update --init --recursive
 The zone logic (`src/ZoneLogic.h`), the tests and the configs are the same in both folders; only
 `src/Main.cpp` and the project files differ by API. Build and install steps are in each folder's README.
 
-## ASA 1.3 release
+## Version 1.4
 
-[Download ASA v1.3](https://github.com/bushome/RestrictiveBuilding/releases/tag/v1.3) — rebuilt against [AsaApi 3.0](https://github.com/bushome/AsaApi/releases/tag/v3.0). The published ASA ZIP matches the local package by SHA-256; its DLL reports file version `1.3.0.0`, product version `1.3`, and the bundled `PluginInfo.json` reports `1.3`.
+[Download](https://github.com/bushome/RestrictiveBuilding/releases/tag/v1.4). ASA and ASE. Existing configs and databases keep working.
 
-- Coordinated ASA build/version update; no new plugin gameplay features are introduced by the version bump. Existing configs and databases should be retained.
-- AsaApi's fork release is 3.0, but the plugin-facing API compatibility value remains 2.11. The plugin's existing minimum API requirement has not been raised by this version bump.
-- The ASE version and its release cycle are separate from this ASA rebuild.
-- Package integrity/version validation is not a substitute for individual live-server regression testing of the rebuilt plugin.
+- ASA: supply drop points are protected again. Versions 1.2 and 1.3 could not read them. `DestroyStuff` now also lists structures built on them since; check the list before using `confirm`.
+- `DestroyStuff` does nothing while the plugin is turned off or its config could not be loaded.
+- `Rescan` and `Reload` keep the beaver dams found earlier.
 
 ## Development
 
