@@ -7,6 +7,7 @@
 // nlohmann json.hpp that ships with AsaApi and AseApi), so it can be compiled and unit-tested on any
 // machine. It is identical in the ASA and ASE folders; keep the two copies in sync. See tests/logic_tests.cpp.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -792,6 +793,16 @@ namespace RestrictiveBuilding
 			keys_.clear();
 		}
 
+		// Clears every type but one. Used for beaver dams: a harvested dam isn't in the world when the map is
+		// scanned again, but its spot stays protected.
+		void ClearExcept(ZoneType keep)
+		{
+			std::vector<FoundPoint> kept = std::move(points_[static_cast<size_t>(keep)]);
+			Clear();
+			for (FoundPoint& point : kept)
+				Add(keep, point.location, std::move(point.source));
+		}
+
 		/**
 		 * \brief Adds a spot unless the same type already has one at (practically) the same place.
 		 * Returns true if it was new.
@@ -952,6 +963,17 @@ namespace RestrictiveBuilding
 		std::array<std::vector<FoundPoint>, kZoneTypeCount> points_;
 		std::unordered_set<std::string> keys_;
 	};
+
+	// True if both settings find the same world actors for a zone type (ActorClasses and BPIgnore).
+	inline bool SameActorRules(const Settings& a, const Settings& b, ZoneType type)
+	{
+		const auto same = [](const std::vector<Pattern>& first, const std::vector<Pattern>& second)
+		{
+			return std::equal(first.begin(), first.end(), second.begin(), second.end(),
+				[](const Pattern& x, const Pattern& y) { return x.lowered == y.lowered && x.is_path == y.is_path; });
+		};
+		return same(a.Type(type).actor_classes, b.Type(type).actor_classes) && same(a.Type(type).ignore, b.Type(type).ignore);
+	}
 
 	/**
 	 * \brief Which built-in zone types an actor class creates, as a bit mask (bit = ZoneType index).

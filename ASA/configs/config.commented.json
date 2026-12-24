@@ -110,7 +110,8 @@
     },
 
     // Beaver dams (Castoroides). A spot found by a scan is kept until the server restarts, even if
-    // that dam is destroyed later.
+    // that dam is destroyed later. Changing ActorClasses or BPIgnore here and running
+    // RestrictiveBuilding.Reload starts the list over.
     "BeaverSpawns": {
       "Enabled": true,
       "RangeInFoundations": 75,

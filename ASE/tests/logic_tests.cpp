@@ -317,6 +317,21 @@ static void TestZones()
 	zones.Clear();
 	CHECK(zones.Total() == 0);
 	CHECK(zones.Add(ZoneType::SpawnPoints, { 0, 0, 0 }, "PlayerStart"));
+
+	// A full rescan keeps the beaver dams it can't see right now, and nothing else.
+	CHECK(zones.Add(ZoneType::BeaverSpawns, { 500, 0, 0 }, "BeaverDam_C"));
+	zones.ClearExcept(ZoneType::BeaverSpawns);
+	CHECK(zones.Total() == 1 && zones.Count(ZoneType::BeaverSpawns) == 1);
+	CHECK(zones.Points(ZoneType::BeaverSpawns)[0].source == "BeaverDam_C");
+	CHECK(!zones.Add(ZoneType::BeaverSpawns, { 500, 0, 0 }, "BeaverDam_C")); // still known, so not doubled
+	CHECK(zones.Add(ZoneType::SpawnPoints, { 0, 0, 0 }, "PlayerStart"));     // cleared, so new again
+
+	Settings same_rules = s;
+	same_rules.Type(ZoneType::BeaverSpawns).range_foundations = 1;
+	CHECK(SameActorRules(s, same_rules, ZoneType::BeaverSpawns));
+	same_rules.Type(ZoneType::BeaverSpawns).ignore.push_back(MakePattern("BeaverDam_Cave"));
+	CHECK(!SameActorRules(s, same_rules, ZoneType::BeaverSpawns));
+	CHECK(!SameActorRules(Settings{}, s, ZoneType::BeaverSpawns));
 }
 
 static void TestStride()

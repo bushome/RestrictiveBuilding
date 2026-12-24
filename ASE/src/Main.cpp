@@ -35,6 +35,7 @@
 #include <unordered_map>
 #include <cstdint>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "ZoneLogic.h"
@@ -120,6 +121,7 @@ namespace
 
 	int g_ready_seconds = 0;     // seconds since the server reported ready
 	bool g_first_scan_done = false;
+	bool g_forget_beaver_dams = false; // the rules for BeaverSpawns changed: the next full scan drops the old spots
 	int g_seconds_since_scan = 0;
 
 	// A scan in progress. Matches keep their location and class name, not the actor, so an actor that
@@ -489,9 +491,18 @@ namespace
 
 		if (g_scan.rebuild)
 		{
-			g_zones.Clear();
-			for (auto& classes : g_stats.classes)
-				classes.clear();
+			// A dam that is harvested right now can't be found again, so earlier dams stay unless their rules changed.
+			constexpr size_t beavers = static_cast<size_t>(ZoneType::BeaverSpawns);
+			const bool keep_dams = !std::exchange(g_forget_beaver_dams, false);
+			if (keep_dams)
+				g_zones.ClearExcept(ZoneType::BeaverSpawns);
+			else
+				g_zones.Clear();
+			for (size_t i = 0; i < kZoneTypeCount; ++i)
+			{
+				if (i != beavers || !keep_dams)
+					g_stats.classes[i].clear();
+			}
 			g_stats.supply_points_read = 0;
 			g_stats.supply_unreadable = false;
 		}
@@ -648,6 +659,8 @@ namespace
 			for (const std::string& warning : loaded.warnings)
 				Log::GetLog()->warn("Config: {}", warning);
 
+			if (!SameActorRules(g_settings, loaded, ZoneType::BeaverSpawns))
+				g_forget_beaver_dams = true;
 			g_settings = std::move(loaded);
 			g_settings_loaded = true;
 			g_class_cache.clear(); // zone masks depend on ActorClasses and BPIgnore
@@ -779,8 +792,17 @@ namespace
 		}
 	}
 
+	// Without a config the settings are only built-in defaults: no whitelists, and ranges nobody chose.
+	std::string NoConfigText()
+	{
+		return std::string("RestrictiveBuilding: config.json is not loaded, so nothing is protected. Fix it and run ") + kCmdReload + ".";
+	}
+
 	std::string ReportText(FString* command)
 	{
+		if (!g_settings_loaded)
+			return NoConfigText();
+
 		const auto args = CommandArgs(command);
 		const bool verbose = !args.empty() && ToLower(args[0]) == "verbose";
 		std::ostringstream out;
@@ -847,6 +869,9 @@ namespace
 
 	std::string RescanCommandText()
 	{
+		if (!g_settings_loaded)
+			return NoConfigText();
+
 		StartScan(true);
 		g_first_scan_done = true;
 		return "RestrictiveBuilding: rescan started (" + std::to_string(g_zones.Total()) +
@@ -855,6 +880,11 @@ namespace
 
 	std::string DestroyStuffText(bool confirm)
 	{
+		if (!g_settings_loaded)
+			return NoConfigText();
+		if (!g_settings.enabled)
+			return std::string("RestrictiveBuilding is turned off (General \"Enabled\" is false), so ") + kCmdDestroy + " does nothing.";
+
 		struct Victim
 		{
 			APrimalStructure* structure;
@@ -1063,6 +1093,8 @@ namespace
 			return;
 
 		++g_ready_seconds;
+		if (!g_settings_loaded)
+			return; // nothing to scan for yet; a successful Reload starts the scan
 
 		if (!g_first_scan_done)
 		{

@@ -166,11 +166,11 @@ All are admin console commands (`cheat RestrictiveBuilding.Report`); the ones ma
 | Command | RCON | What it does |
 |---|---|---|
 | `RestrictiveBuilding.Reload` | yes | Re-reads `config.json` and starts a rescan. A broken file keeps the old settings and reports the error. |
-| `RestrictiveBuilding.Rescan` | yes | Starts a full rescan; when it finishes, its spots replace all earlier ones. |
+| `RestrictiveBuilding.Rescan` | yes | Starts a full rescan; when it finishes, its spots replace all earlier ones, except beaver dams: a dam that is harvested at that moment stays protected. |
 | `RestrictiveBuilding.Report` | yes | Scan health and the number of spots per zone type. |
 | `RestrictiveBuilding.Report verbose` | yes | Adds the classes that created the spots. |
 | `RestrictiveBuilding.Nearby [foundations]` | no | World actors around you (default 10 foundations) with their class chains, to find `ActorClasses` names. |
-| `RestrictiveBuilding.DestroyStuff [confirm]` | yes | Lists player structures already inside a zone (and not whitelisted there). With `confirm`, destroys them. Structures on platform saddles are skipped. |
+| `RestrictiveBuilding.DestroyStuff [confirm]` | yes | Lists player structures already inside a zone (and not whitelisted there). With `confirm`, destroys them. Structures on platform saddles are skipped. Does nothing while `Enabled` is `false` or the config is not loaded. |
 
 Players have `/nobuild` (see `HelpCommand`).
 
