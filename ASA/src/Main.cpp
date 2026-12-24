@@ -91,6 +91,7 @@ namespace
 		size_t supply_points_read = 0;
 		size_t supply_stride = 0;     // element size found for the supply spawn point list (0: unknown)
 		bool supply_unreadable = false;
+		std::string supply_problem;   // why, for the log
 		double last_scan_ms = 0.0;      // time spent scanning, summed over the ticks
 		double last_scan_seconds = 0.0; // wall time from start to finish
 		double last_scan_worst_tick_ms = 0.0;
@@ -384,6 +385,12 @@ namespace
 
 	void ReadSupplyDropPoints(std::vector<TWeakObjectPtr<AActor>>& volumes, const PointerSet& known)
 	{
+		const auto unreadable = [](const char* problem)
+		{
+			g_stats.supply_unreadable = true;
+			g_stats.supply_problem = problem;
+		};
+
 		for (auto& ref : volumes)
 		{
 			auto* volume = ref.Get();
@@ -395,41 +402,47 @@ namespace
 			    field->ElementSizeField() != sizeof(RawArray) || field->Offset_InternalField() < 0 ||
 			    volume->ClassField()->PropertiesSizeField() - field->Offset_InternalField() < static_cast<int>(sizeof(RawArray)))
 			{
-				g_stats.supply_unreadable = true;
+				unreadable("LinkedSpawnPointEntries is missing or not the expected list");
 				continue;
 			}
 			auto* inner = *GetNativePointerField<FProperty**>(field, "FArrayProperty.Inner");
 			if (!inner || inner->ElementSizeField() <= 0 || FieldKind(inner) != "StructProperty")
 			{
-				g_stats.supply_unreadable = true;
+				unreadable("the entries of LinkedSpawnPointEntries are not structs");
 				continue;
 			}
 			auto* entry = *GetNativePointerField<UScriptStruct**>(inner, "FStructProperty.Struct");
 			const int stride = inner->ElementSizeField();
+			// The entry has more than one actor member (its spawn point and an enemy spawn zone manager), so the
+			// spawn point is picked by name. Its type and place are checked before anything is read through it.
 			FProperty* member = nullptr;
-			bool ambiguous = false;
 			int fields = 0;
 			for (auto* candidate = entry ? entry->ChildPropertiesField() : nullptr;
 			     candidate && fields++ < 128; candidate = candidate->NextField())
 			{
-				auto* property = static_cast<FProperty*>(candidate);
-				if (FieldKind(property) != "ObjectProperty" || property->ArrayDimField() != 1 ||
-				    property->ElementSizeField() != sizeof(AActor*) || property->Offset_InternalField() < 0 ||
-				    property->Offset_InternalField() > stride - static_cast<int>(sizeof(AActor*)))
-					continue;
-				auto* cls = *GetNativePointerField<UClass**>(property, "FObjectPropertyBase.PropertyClass");
-				if (!cls || !cls->IsChildOf(AActor::StaticClass()))
-					continue;
-				if (member)
+				if (candidate->NamePrivateField().ToString() == FString("LinkedSpawnPoint"))
 				{
-					ambiguous = true;
+					member = static_cast<FProperty*>(candidate);
 					break;
 				}
-				member = property;
 			}
-			if (!member || ambiguous || fields > 128)
+			if (!member)
 			{
-				g_stats.supply_unreadable = true;
+				unreadable("the entries have no LinkedSpawnPoint");
+				continue;
+			}
+			const std::string kind = FieldKind(member);
+			if ((kind != "ObjectProperty" && kind != "ObjectPtrProperty") || member->ArrayDimField() != 1 ||
+			    member->ElementSizeField() != sizeof(AActor*) || member->Offset_InternalField() < 0 ||
+			    member->Offset_InternalField() > stride - static_cast<int>(sizeof(AActor*)))
+			{
+				unreadable("LinkedSpawnPoint is not the expected type or size");
+				continue;
+			}
+			auto* cls = *GetNativePointerField<UClass**>(member, "FObjectPropertyBase.PropertyClass");
+			if (!cls || !cls->IsChildOf(AActor::StaticClass()))
+			{
+				unreadable("LinkedSpawnPoint does not hold an actor");
 				continue;
 			}
 
@@ -486,6 +499,7 @@ namespace
 				classes.clear();
 			g_stats.supply_points_read = 0;
 			g_stats.supply_unreadable = false;
+			g_stats.supply_problem.clear();
 		}
 
 		for (const PendingSpot& spot : g_scan.matches)
@@ -524,8 +538,8 @@ namespace
 		}
 
 		if (g_stats.supply_unreadable)
-			Log::GetLog()->warn("Supply drop points could not be read from the {} supply crate volume(s); only SupplyDrops "
-				"ActorClasses are used", g_stats.supply_volumes);
+			Log::GetLog()->warn("Supply drop points could not be read ({} supply crate volume(s) found): {}. SupplyDrops "
+				"ActorClasses still apply", g_stats.supply_volumes, g_stats.supply_problem);
 
 		g_scan.known.Release();
 		g_scan.supply_volumes.clear();
@@ -1136,7 +1150,7 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 	if (g_initialized)
 		return;
 	Log::Get().Init(PROJECT_NAME);
-	for (const char* name : { "FField.ClassPrivate", "FFieldClass.Name",
+	for (const char* name : { "FField.ClassPrivate", "FField.NamePrivate", "FFieldClass.Name",
 	     "FArrayProperty.Inner", "FStructProperty.Struct", "FObjectPropertyBase.PropertyClass" })
 		GetAddress(static_cast<const void*>(nullptr), name);
 

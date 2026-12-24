@@ -176,9 +176,8 @@ Players have `/nobuild` (see `HelpCommand`).
   and `RestrictiveBuilding.Reload` is run, nothing is protected.
 - **A zone type finds 0 spots.** See *First run on each map*.
 - **`Supply drop points could not be read ...`.** The supply crate volumes' spawn point list did not have
-  the expected layout. Supply drops are then protected only through `SupplyDrops` `ActorClasses`.
-- **The server stops at the first scan with `Failed to get the offset of 'ASupplyCrateSpawningVolume...'`
-  in the log.** A game update renamed that field. Set `ReadSupplyCrateVolumes` to `false`.
+  the expected layout, for example after a game update; the message says what was wrong. Supply drops are then
+  protected only through `SupplyDrops` `ActorClasses`. Versions 1.2 and 1.3 show this on every map.
 - **`Could not hook APrimalStructure.IsAllowedToBuild...`.** The AsaApi on the server does not know that
   function, usually because the API is out of date for the current game version.
 
