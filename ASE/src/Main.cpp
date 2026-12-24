@@ -108,11 +108,42 @@ namespace
 		std::array<std::map<std::string, int>, kZoneTypeCount> classes;
 	};
 
+	// Something remembered per class. The game can unload a class nobody uses and put another one at its address, so the
+	// weak pointer decides whether an entry still belongs to the class asked for.
+	template <typename Value>
+	class ClassCache
+	{
+	public:
+		const Value* Find(UClass* cls)
+		{
+			const auto found = entries_.find(cls);
+			return found != entries_.end() && found->second.cls.Get() == cls ? &found->second.value : nullptr;
+		}
+
+		const Value& Store(UClass* cls, Value value)
+		{
+			Entry& entry = entries_[cls];
+			entry.cls = GetWeakReference(cls);
+			entry.value = std::move(value);
+			return entry.value;
+		}
+
+		void Clear() { entries_.clear(); }
+
+	private:
+		struct Entry
+		{
+			TWeakObjectPtr<UClass> cls;
+			Value value{};
+		};
+		std::unordered_map<UClass*, Entry> entries_;
+	};
+
 	Settings g_settings;
 	bool g_settings_loaded = false;
 	ZoneRegistry g_zones;
 	ScanStats g_stats;
-	std::unordered_map<UClass*, ClassEntry> g_class_cache;
+	ClassCache<ClassEntry> g_class_cache;
 	std::unordered_map<AShooterPlayerController*, Clock::time_point> g_last_message;
 
 	bool g_hook_installed = false;
@@ -280,9 +311,8 @@ namespace
 		if (cls == nullptr)
 			return empty;
 
-		const auto found = g_class_cache.find(cls);
-		if (found != g_class_cache.end())
-			return found->second;
+		if (const ClassEntry* known = g_class_cache.Find(cls))
+			return *known;
 
 		ClassEntry entry;
 
@@ -305,7 +335,7 @@ namespace
 		if (is_pawn)
 			entry.zone_mask = 0;
 
-		return g_class_cache.emplace(cls, std::move(entry)).first->second;
+		return g_class_cache.Store(cls, std::move(entry));
 	}
 
 	std::string ShortChain(const ClassInfo& info, size_t count = 3)
@@ -663,7 +693,7 @@ namespace
 				g_forget_beaver_dams = true;
 			g_settings = std::move(loaded);
 			g_settings_loaded = true;
-			g_class_cache.clear(); // zone masks depend on ActorClasses and BPIgnore
+			g_class_cache.Clear(); // zone masks depend on ActorClasses and BPIgnore
 			RegisterHelpCommand();
 
 			Log::GetLog()->info("Config loaded: plugin {}, {} custom location(s)",
@@ -753,6 +783,10 @@ namespace
 		catch (const std::exception& exception)
 		{
 			Log::GetLog()->error("Placement check failed: {}", exception.what());
+		}
+		catch (...)
+		{
+			Log::GetLog()->error("Placement check failed: {}", "unknown exception");
 		}
 
 		return result;
