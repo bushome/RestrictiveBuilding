@@ -16,6 +16,11 @@ beaver dams, mission/city/tribute terminals, supply drop points, orbital supply 
 explorer notes, and custom locations. The map is scanned for those actors automatically; each zone
 type has its own range, whitelist and message. There are no bypass lists.
 
+**Last maintenance release before the server API's fmt/spdlog update.** Version 1.4 works on every API version and
+fork that uses the old spdlog 0.16 / fmt 4.1, and stays available under Releases. The updated API is planned to keep
+loading plugins built for the old one. Once the next version of this plugin is out, 1.4 is marked as deprecated and
+gets no more patches.
+
 | Folder | Game | Server API (submodule) |
 |---|---|---|
 | [`ASA`](ASA/README.md) | ARK: Survival Ascended | [AsaApi](https://github.com/bushome/AsaApi) at `ASA/extern/AsaApi` |
